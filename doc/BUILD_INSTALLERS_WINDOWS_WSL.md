@@ -90,7 +90,7 @@ bash ./scripts/release-macos.sh
 
 The scripts do not delete artifacts from the other platform. Re-running one script only overwrites that script's own files in the release folder. `scripts/release-macos.sh` builds the native Mac architecture only; use the GitHub Actions release workflow to produce both Apple Silicon and Intel macOS assets.
 
-After all platform scripts have produced the binary/archive files, generate `SHA256SUMS.txt` in the release folder before publishing:
+After all platform scripts have produced the binary/archive files, generate `SHA256SUMS.txt` in the release folder before publishing. This is still a manual maintainer step today even when the artifacts themselves were produced by scripts:
 
 ```bash
 cd release-github/vX.Y.Z
@@ -100,13 +100,21 @@ sha256sum -c SHA256SUMS.txt
 
 On Windows PowerShell, use `Get-FileHash -Algorithm SHA256` if `sha256sum` is not available.
 
+```powershell
+$asset = '.\snap-vX.Y.Z-windows-x86_64.exe'
+$expected = (Get-Content .\SHA256SUMS.txt | Select-String 'snap-vX.Y.Z-windows-x86_64.exe').ToString().Split()[0]
+$actual = (Get-FileHash $asset -Algorithm SHA256).Hash.ToLower()
+if ($actual -ne $expected.ToLower()) { throw "checksum mismatch for $asset" }
+Write-Host "checksum ok for $asset"
+```
+
 Upload the release assets to a draft GitHub Release with:
 
 ```powershell
 snap release upload
 ```
 
-`snap release upload` reads the same Cargo version, expects the Windows, Linux, and macOS platform artifacts in `release-github/vX.Y.Z`, infers the GitHub repository from `origin`, and creates a draft release by default. If checksum upload automation has not been added yet, attach `SHA256SUMS.txt` manually before publishing. Use `--repo owner/repo` if `origin` is not a GitHub URL, `--publish` only when you want to publish immediately, and `--clobber` only for an intentional retry against an existing release.
+`snap release upload` reads the same Cargo version, expects the Windows, Linux, and macOS platform artifacts in `release-github/vX.Y.Z`, infers the GitHub repository from `origin`, and creates a draft release by default. If checksum upload automation has not been added yet, attach `SHA256SUMS.txt` manually before publishing. Do not describe checksum upload as automatic until that release step is implemented. Use `--repo owner/repo` if `origin` is not a GitHub URL, `--publish` only when you want to publish immediately, and `--clobber` only for an intentional retry against an existing release.
 
 To inspect the latest GitHub Releases from the same repository:
 

@@ -42,13 +42,25 @@ Get-FileHash .\snap-vX.Y.Z-windows-x86_64.exe -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
-Compare the hash values before running a downloaded binary. The current release scripts build the platform artifacts; checksum publication remains part of the release checklist until it is automated.
+Compare the hash values before running a downloaded binary. Today this is still a manual release-checklist step: the platform build scripts produce the artifacts, but maintainers must generate, verify, and upload `SHA256SUMS.txt` themselves until checksum publication is automated.
+
+If you want a single-file PowerShell check for a downloaded Windows asset:
+
+```powershell
+$asset = '.\snap-vX.Y.Z-windows-x86_64.exe'
+$expected = (Get-Content .\SHA256SUMS.txt | Select-String 'snap-vX.Y.Z-windows-x86_64.exe').ToString().Split()[0]
+$actual = (Get-FileHash $asset -Algorithm SHA256).Hash.ToLower()
+if ($actual -ne $expected.ToLower()) { throw "checksum mismatch for $asset" }
+Write-Host "checksum ok for $asset"
+```
 
 On macOS:
 
 ```bash
 shasum -a 256 -c SHA256SUMS.txt
 ```
+
+For Linux and WSL2 downloads, checksum verification is also manual today: download the assets, run `sha256sum -c SHA256SUMS.txt`, and only then move or rename the binary for local PATH use.
 
 ## Verify A Binary
 
