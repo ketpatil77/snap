@@ -4,6 +4,8 @@ use crate::github;
 use anyhow::{anyhow, Context, Result};
 use colored::*;
 use std::env;
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -12,6 +14,7 @@ const RELEASE_ROOT: &str = "release-github";
 const WINDOWS_TARGET: &str = "windows-x86_64";
 const LINUX_TARGET: &str = "linux-x86_64";
 const DEFAULT_RELEASE_LIST_LIMIT: usize = 10;
+const CHECKSUMS_FILE: &str = "SHA256SUMS.txt";
 
 #[derive(Debug, Clone, Copy)]
 enum ReleasePlatform {
@@ -31,6 +34,7 @@ struct ReleaseContext {
     release_version: String,
     release_dir: PathBuf,
     artifacts: Vec<PathBuf>,
+    checksums_file: PathBuf,
 }
 
 pub fn execute(args: ReleaseArgs) -> Result<()> {
@@ -70,8 +74,10 @@ fn release_all() -> Result<()> {
 }
 
 fn upload(args: ReleaseUploadArgs) -> Result<()> {
-    let context = release_context(ReleasePlatform::all())?;
+    let mut context = release_context(ReleasePlatform::all())?;
     ensure_artifacts_exist(&context)?;
+    write_checksum_manifest(&mut context)?;
+    let upload_assets = context.upload_assets();
 
     let repo = resolve_repo(args.repo.as_deref())?;
     let target = git::head_commit()?;
@@ -83,6 +89,7 @@ fn upload(args: ReleaseUploadArgs) -> Result<()> {
     println!("  Repository: {}", repo);
     println!("  Release: {}", context.release_version);
     println!("  Folder: {}", context.release_dir.display());
+    println!("  Checksums: {}", context.checksums_file.display());
 
     if release_exists && !args.clobber {
         return Err(anyhow!(
@@ -97,7 +104,7 @@ fn upload(args: ReleaseUploadArgs) -> Result<()> {
             "{}",
             "[snap] Existing release found. Uploading assets with --clobber...".cyan()
         );
-        github::upload_release_assets(&repo, &context.release_version, &context.artifacts, true)?;
+        github::upload_release_assets(&repo, &context.release_version, &upload_assets, true)?;
     } else {
         let title = format!("snap {}", context.release_version);
         let notes = format!("snap {} release", context.release_version);
@@ -116,7 +123,7 @@ fn upload(args: ReleaseUploadArgs) -> Result<()> {
             &notes,
             &target,
             !args.publish,
-            &context.artifacts,
+            &upload_assets,
         )?;
     }
 
@@ -124,7 +131,7 @@ fn upload(args: ReleaseUploadArgs) -> Result<()> {
         "{}",
         format!(
             "[snap] Uploaded {} release asset(s) for {}.",
-            context.artifacts.len(),
+            upload_assets.len(),
             context.release_version
         )
         .green()
@@ -256,6 +263,7 @@ fn print_expected_artifacts(platforms: &[ReleasePlatform]) -> Result<()> {
     for artifact in context.artifacts {
         println!("  {}", artifact.display());
     }
+    println!("  {}", context.checksums_file.display());
 
     println!();
     Ok(())
@@ -270,11 +278,13 @@ fn release_context(platforms: &[ReleasePlatform]) -> Result<ReleaseContext> {
         .flat_map(|platform| platform.artifacts(&release_version))
         .map(|artifact| release_dir.join(artifact))
         .collect();
+    let checksums_file = release_dir.join(CHECKSUMS_FILE);
 
     Ok(ReleaseContext {
         release_version,
         release_dir,
         artifacts,
+        checksums_file,
     })
 }
 
@@ -299,6 +309,86 @@ fn ensure_artifacts_exist(context: &ReleaseContext) -> Result<()> {
     message.push_str("\nRun `snap release windows` and `snap release linux` before uploading.");
 
     Err(anyhow!(message))
+}
+
+fn write_checksum_manifest(context: &mut ReleaseContext) -> Result<()> {
+    fs::create_dir_all(&context.release_dir).with_context(|| {
+        format!(
+            "Failed to create release directory '{}'.",
+            context.release_dir.display()
+        )
+    })?;
+
+    let mut entries = context
+        .artifacts
+        .iter()
+        .map(|path| {
+            let file_name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| anyhow!("Release artifact path has no file name: {}", path.display()))?
+                .to_string();
+            Ok((file_name, sha256_file(path)?))
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    entries.sort_by(|left, right| left.0.cmp(&right.0));
+
+    let file = File::create(&context.checksums_file).with_context(|| {
+        format!(
+            "Failed to create checksum manifest '{}'.",
+            context.checksums_file.display()
+        )
+    })?;
+    let mut writer = BufWriter::new(file);
+    for (file_name, checksum) in &entries {
+        writeln!(writer, "{}  {}", checksum, file_name)?;
+    }
+    writer.flush()?;
+    Ok(())
+}
+
+fn sha256_file(path: &Path) -> Result<String> {
+    let output = if cfg!(windows) {
+        Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "(Get-FileHash -LiteralPath $args[0] -Algorithm SHA256).Hash.ToLower()",
+            ])
+            .arg(path)
+            .output()
+            .with_context(|| "Failed to start PowerShell for SHA-256 generation.")?
+    } else {
+        Command::new("sha256sum")
+            .arg(path)
+            .output()
+            .with_context(|| "Failed to start sha256sum for SHA-256 generation.")?
+    };
+
+    if !output.status.success() {
+        return Err(anyhow!(
+            "Failed to compute SHA-256 for '{}': {}",
+            path.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+
+    let stdout = String::from_utf8(output.stdout)?;
+    let hash = if cfg!(windows) {
+        stdout.trim().to_string()
+    } else {
+        stdout.split_whitespace().next().unwrap_or("").to_string()
+    };
+
+    if hash.is_empty() {
+        return Err(anyhow!(
+            "Failed to parse SHA-256 output for '{}'.",
+            path.display()
+        ));
+    }
+
+    Ok(hash)
 }
 
 fn resolve_repo(repo: Option<&str>) -> Result<String> {
@@ -467,5 +557,71 @@ impl ReleasePlatform {
                 format!("{APP_NAME}-{release_version}-{LINUX_TARGET}.tar.gz"),
             ],
         }
+    }
+}
+
+impl ReleaseContext {
+    fn upload_assets(&self) -> Vec<PathBuf> {
+        let mut assets = self.artifacts.clone();
+        assets.push(self.checksums_file.clone());
+        assets
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use assert_fs::prelude::*;
+
+    #[test]
+    fn checksum_manifest_uses_file_names_only() -> Result<()> {
+        let temp = assert_fs::TempDir::new()?;
+        let release_dir = temp.child("release-github/v9.9.9");
+        release_dir.create_dir_all()?;
+
+        let second = release_dir.child("snap-v9.9.9-linux-x86_64");
+        second.write_str("beta")?;
+        let first = release_dir.child("snap-v9.9.9-linux-x86_64.tar.gz");
+        first.write_str("alpha")?;
+
+        let mut context = ReleaseContext {
+            release_version: "v9.9.9".to_string(),
+            release_dir: release_dir.path().to_path_buf(),
+            artifacts: vec![first.path().to_path_buf(), second.path().to_path_buf()],
+            checksums_file: release_dir.child(CHECKSUMS_FILE).path().to_path_buf(),
+        };
+
+        write_checksum_manifest(&mut context)?;
+        let manifest = fs::read_to_string(&context.checksums_file)?;
+        let lines: Vec<_> = manifest.lines().collect();
+
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].ends_with("snap-v9.9.9-linux-x86_64"));
+        assert!(lines[1].ends_with("snap-v9.9.9-linux-x86_64.tar.gz"));
+        assert!(!manifest.contains(release_dir.path().to_string_lossy().as_ref()));
+
+        temp.close()?;
+        Ok(())
+    }
+
+    #[test]
+    fn upload_assets_include_checksum_manifest() -> Result<()> {
+        let temp = assert_fs::TempDir::new()?;
+        let release_dir = temp.child("release-github/v1.0.0");
+        release_dir.create_dir_all()?;
+
+        let context = ReleaseContext {
+            release_version: "v1.0.0".to_string(),
+            release_dir: release_dir.path().to_path_buf(),
+            artifacts: vec![release_dir.child("snap-v1.0.0-linux-x86_64").path().to_path_buf()],
+            checksums_file: release_dir.child(CHECKSUMS_FILE).path().to_path_buf(),
+        };
+
+        let upload_assets = context.upload_assets();
+        assert_eq!(upload_assets.len(), 2);
+        assert_eq!(upload_assets.last(), Some(&context.checksums_file));
+
+        temp.close()?;
+        Ok(())
     }
 }

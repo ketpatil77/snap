@@ -32,6 +32,7 @@ run_step() {
 
 require_cmd cargo "Install Rust from https://rustup.rs/."
 require_cmd tar "Install tar with your Linux distribution package manager."
+require_cmd sha256sum "Install coreutils with your Linux distribution package manager."
 
 VERSION="$(cargo pkgid | sed 's/.*#//')"
 if [[ -z "$VERSION" ]]; then
@@ -51,6 +52,7 @@ mkdir -p "$RELEASE_DIR"
 SOURCE_BIN="$REPO_ROOT/target/release/$APP_NAME"
 RELEASE_BIN="$RELEASE_DIR/$APP_NAME-$RELEASE_VERSION-$LINUX_TARGET"
 RELEASE_ARCHIVE="$RELEASE_DIR/$APP_NAME-$RELEASE_VERSION-$LINUX_TARGET.tar.gz"
+CHECKSUM_FILE="$RELEASE_DIR/SHA256SUMS.txt"
 PACKAGE_DIR="$REPO_ROOT/target/linux-dist/package"
 
 run_step "Running Linux test suite" cargo test
@@ -74,9 +76,27 @@ if [[ ! -f "$RELEASE_BIN" || ! -f "$RELEASE_ARCHIVE" ]]; then
   exit 1
 fi
 
+assets=()
+for asset in "$RELEASE_DIR"/"$APP_NAME-$RELEASE_VERSION"-*; do
+  [[ -f "$asset" ]] || continue
+  assets+=("$(basename "$asset")")
+done
+
+if [[ "${#assets[@]}" -eq 0 ]]; then
+  echo "[snap-release] No release assets found for checksum generation." >&2
+  exit 1
+fi
+
+mapfile -t assets < <(printf '%s\n' "${assets[@]}" | sort)
+(
+  cd "$RELEASE_DIR"
+  sha256sum "${assets[@]}" > "$CHECKSUM_FILE"
+)
+
 run_step "Verifying Linux binary version" "$RELEASE_BIN" --version
 
 echo
 echo "[snap-release] Linux release assets are ready:"
 echo "  $RELEASE_BIN"
 echo "  $RELEASE_ARCHIVE"
+echo "  $CHECKSUM_FILE"

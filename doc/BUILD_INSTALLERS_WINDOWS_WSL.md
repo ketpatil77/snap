@@ -35,13 +35,13 @@ bash ./scripts/release-linux.sh
 
 The scripts do not delete artifacts from the other platform. Re-running one script only overwrites that script's own files in the release folder.
 
-After both platform scripts have produced the five files, upload them to a draft GitHub Release with:
+After both platform scripts have produced the five platform-specific files, they also rewrite `SHA256SUMS.txt` in the same release folder. Upload the full set to a draft GitHub Release with:
 
 ```powershell
 snap release upload
 ```
 
-`snap release upload` reads the same Cargo version, expects all five artifacts in `release-github/vX.Y.Z`, infers the GitHub repository from `origin`, and creates a draft release by default. Use `--repo owner/repo` if `origin` is not a GitHub URL, `--publish` only when you want to publish immediately, and `--clobber` only for an intentional retry against an existing release.
+`snap release upload` reads the same Cargo version, expects all five platform artifacts in `release-github/vX.Y.Z`, regenerates `SHA256SUMS.txt` from the current folder contents, infers the GitHub repository from `origin`, and creates a draft release by default. Use `--repo owner/repo` if `origin` is not a GitHub URL, `--publish` only when you want to publish immediately, and `--clobber` only for an intentional retry against an existing release.
 
 To inspect the latest GitHub Releases from the same repository:
 

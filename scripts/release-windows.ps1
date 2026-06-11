@@ -48,6 +48,26 @@ function Get-CargoVersion {
     return ($pkgId -split "#")[-1]
 }
 
+function Write-ChecksumManifest {
+    param(
+        [Parameter(Mandatory = $true)][string]$ReleaseDir,
+        [Parameter(Mandatory = $true)][string]$AssetPrefix
+    )
+
+    $assets = @(Get-ChildItem -Path $ReleaseDir -File | Where-Object { $_.Name -like "$AssetPrefix*" } | Sort-Object Name)
+    if ($assets.Count -eq 0) {
+        throw "No release assets were found for checksum generation in $ReleaseDir."
+    }
+
+    $ChecksumPath = Join-Path $ReleaseDir "SHA256SUMS.txt"
+    $lines = foreach ($asset in $assets) {
+        $hash = (Get-FileHash -Path $asset.FullName -Algorithm SHA256).Hash.ToLower()
+        "{0}  {1}" -f $hash, $asset.Name
+    }
+    Set-Content -Path $ChecksumPath -Value $lines
+    return $ChecksumPath
+}
+
 Require-Command "cargo" "Install Rust from https://rustup.rs/."
 Require-Command "cargo-wix" "Install it with: cargo install cargo-wix"
 Require-Command "makensis" "Install NSIS and make sure makensis.exe is in PATH."
@@ -66,6 +86,7 @@ $PortableExeSource = Join-Path $RepoRoot "target\release\$AppName.exe"
 $PortableExeOut = Join-Path $ReleaseDir "$AppName-$ReleaseVersion-$WindowsTarget.exe"
 $SetupExeOut = Join-Path $ReleaseDir "$AppName-$ReleaseVersion-$WindowsTarget-setup.exe"
 $MsiOut = Join-Path $ReleaseDir "$AppName-$ReleaseVersion-$WindowsTarget.msi"
+$AssetPrefix = "$AppName-$ReleaseVersion-"
 
 Invoke-Native "Running Windows test suite" "cargo" @("test")
 Invoke-Native "Building Windows release binary" "cargo" @("build", "--release")
@@ -97,9 +118,12 @@ foreach ($Artifact in @($PortableExeOut, $SetupExeOut, $MsiOut)) {
     }
 }
 
+$ChecksumOut = Write-ChecksumManifest -ReleaseDir $ReleaseDir -AssetPrefix $AssetPrefix
+
 Invoke-Native "Verifying portable Windows binary version" $PortableExeOut @("--version")
 
 Write-Host "`n[snap-release] Windows release assets are ready:" -ForegroundColor Green
 Write-Host "  $PortableExeOut"
 Write-Host "  $SetupExeOut"
 Write-Host "  $MsiOut"
+Write-Host "  $ChecksumOut"
